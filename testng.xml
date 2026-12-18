@@ -11,7 +11,7 @@
             </groups>
         -->
         <packages>
-            <package name="com.demo.testng"/>
+            <package name="com.demo.testng.*"/>
         </packages>
     </test>
 </suite>

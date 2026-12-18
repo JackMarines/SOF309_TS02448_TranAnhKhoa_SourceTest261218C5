@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      testng_groups:
+        description: "Group TestNG chạy ở lượt thứ hai (mặc định smoke)"
+        required: false
+        default: "smoke"
+
+# Ba job độc lập, mỗi job một bộ test, để một bộ fail không che kết quả của hai bộ còn lại.
+# Một số test fail là chủ đích (3 bug trong docs/bug-report.md), nên Maven chạy với
+# -Dmaven.test.failure.ignore=true; số liệu pass/fail vẫn nằm ở phần Summary của từng job.
+
+jobs:
+  junit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Chạy JUnit 5
+        run: mvn -B test -Pjunit -Dmaven.test.failure.ignore=true
+      - name: Tóm tắt kết quả
+        if: always()
+        run: bash .github/scripts/summarize.sh "JUnit 5" target/surefire-reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-reports
+          path: target/surefire-reports/
+
+  testng:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Chạy toàn bộ TestNG
+        run: mvn -B test -Ptestng -Dmaven.test.failure.ignore=true
+      - name: Giữ lại report lượt đầy đủ
+        if: always()
+        run: |
+          mkdir -p reports/testng-all
+          cp -r target/surefire-reports/. reports/testng-all/
+          cp -r target/extent-reports/. reports/testng-all/ || true
+      - name: Chạy group ${{ github.event.inputs.testng_groups || 'smoke' }}
+        run: mvn -B test -Ptestng -Dgroups=${{ github.event.inputs.testng_groups || 'smoke' }} -Dmaven.test.failure.ignore=true
+      - name: Giữ lại report lượt group
+        if: always()
+        run: |
+          mkdir -p reports/testng-groups
+          cp -r target/surefire-reports/. reports/testng-groups/
+          cp -r target/extent-reports/. reports/testng-groups/ || true
+      - name: Tóm tắt kết quả
+        if: always()
+        run: |
+          bash .github/scripts/summarize.sh "TestNG (toàn bộ)" reports/testng-all
+          bash .github/scripts/summarize.sh "TestNG (group)" reports/testng-groups
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: testng-reports
+          path: reports/
+
+  selenium:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Khởi động AppServer ở nền
+        # exec:java không dùng được ở đây: Tomcat nhúng báo ClassNotFoundException cho
+        # org.apache.jasper.servlet.JspServlet nên mọi trang JSP lỗi. exec:exec chạy một JVM riêng
+        # với classpath thường nên JSP hoạt động.
+        run: |
+          nohup mvn -B -q compile exec:exec -Dexec.executable=java "-Dexec.args=-classpath %classpath com.demo.AppServer" > appserver.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fs -o /dev/null http://localhost:8080/login; then
+              echo "AppServer sẵn sàng sau ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "AppServer không lên sau 60s"
+          cat appserver.log
+          exit 1
+      - name: Chạy Selenium (Chrome headless)
+        run: >
+          mvn -B test -Pselenium
+          -Dheadless=true
+          -DbaseUrl=http://localhost:8080
+          -Dmaven.test.failure.ignore=true
+      - name: Tóm tắt kết quả
+        if: always()
+        run: bash .github/scripts/summarize.sh "Selenium" target/surefire-reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selenium-reports
+          path: |
+            target/surefire-reports/
+            target/extent-reports/
+            target/screenshots/
+            appserver.log
